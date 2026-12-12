@@ -1,0 +1,73 @@
+# Production stack for the faculty server (Portainer + Podman + Traefik).
+# Environment variables are set in Portainer and saved as stack.env.
+# For local development, use docker-compose.dev.yml instead.
+
+x-app: &app
+  build:
+    context: .
+    dockerfile: Dockerfile
+  image: mdcuconnect-lineoa-backend
+  pull_policy: build
+  env_file:
+    - stack.env
+
+services:
+  # 1. Django API (LINE webhook + LIFF API), runs migrations on start
+  web:
+    <<: *app
+    container_name: mdcuconnect_web
+    restart: unless-stopped
+    depends_on:
+      - redis
+    # The frontend (separate repo) uses the same domain. This backend only takes
+    # the paths below; every other path goes to the frontend stack.
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.mdcuconnect-http.rule=Host(`mdcuconnect.docchula.com`) && (PathPrefix(`/api`) || PathPrefix(`/webhook`) || PathPrefix(`/admin`) || PathPrefix(`/static`))"
+      - "traefik.http.routers.mdcuconnect-http.priority=100"
+      - "traefik.http.routers.mdcuconnect-http.entrypoints=web"
+      - "traefik.http.middlewares.mdcuconnect-redirect.redirectscheme.scheme=https"
+      - "traefik.http.middlewares.mdcuconnect-redirect.redirectscheme.permanent=true"
+      - "traefik.http.routers.mdcuconnect-http.middlewares=mdcuconnect-redirect"
+
+      # HTTPS
+      - "traefik.http.routers.mdcuconnect-https.rule=Host(`mdcuconnect.docchula.com`) && (PathPrefix(`/api`) || PathPrefix(`/webhook`) || PathPrefix(`/admin`) || PathPrefix(`/static`))"
+      - "traefik.http.routers.mdcuconnect-https.priority=100"
+      - "traefik.http.routers.mdcuconnect-https.entrypoints=websecure"
+      - "traefik.http.routers.mdcuconnect-https.tls.certresolver=leresolver"
+      - "traefik.http.services.mdcuconnect-https.loadbalancer.server.port=8000"
+    deploy:
+      resources:
+        limits:
+          cpus: "1"
+          memory: 512M
+
+  # 2. Celery worker (verification emails, LINE webhook events)
+  worker:
+    <<: *app
+    container_name: mdcuconnect_worker
+    restart: unless-stopped
+    command: ["celery", "-A", "website", "worker", "-l", "info", "--concurrency", "2"]
+    depends_on:
+      - redis
+    deploy:
+      resources:
+        limits:
+          cpus: "1"
+          memory: 512M
+
+  # 3. Redis (Celery broker + cache), internal only
+  redis:
+    image: docker.io/library/redis:7-alpine
+    container_name: mdcuconnect_redis
+    restart: unless-stopped
+    volumes:
+      - redis-data:/data
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 256M
+
+volumes:
+  redis-data:

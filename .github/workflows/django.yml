@@ -42,6 +42,7 @@ jobs:
           DB_HOST: 127.0.0.1
           DB_PORT: 3306
           REDIS_HOST: redis://localhost:6379
+          SECRET_KEY: ci-only-not-secret
         run: |
           python manage.py migrate
           python manage.py test

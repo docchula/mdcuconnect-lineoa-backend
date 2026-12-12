@@ -1,0 +1,12 @@
+.git
+.github
+.vscode
+venv
+**/__pycache__
+staticfiles
+.env
+.env.*
+!.env.example
+stack.env
+Dockerfile
+docker-compose*.yml

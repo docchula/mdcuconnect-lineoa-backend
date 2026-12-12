@@ -4,6 +4,10 @@ venv/
 
 # environment
 .env
+stack.env
+
+# django
+staticfiles/
 
 # macOS
 **/.DS_Store
