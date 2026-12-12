@@ -84,6 +84,22 @@ class UpdateRichMenusCommandTestCase(TestCase):
         )
         self.assertFalse(old_rich_menu.exists())
 
+    def test_update_rich_menu_as_default(self):
+        # Act
+        call_command(self.command, name=self.rich_menu_name, default=True)
+
+        # Assert
+        self.mock_line_bot_api.set_default_rich_menu.assert_called_once_with(
+            self.rich_menu_id
+        )
+
+    def test_update_rich_menu_not_default(self):
+        # Act
+        call_command(self.command, name=self.rich_menu_name)
+
+        # Assert
+        self.mock_line_bot_api.set_default_rich_menu.assert_not_called()
+
     def test_missing_rich_menu_name(self):
         # Act & Assert
         with self.assertRaisesMessage(CommandError, "Rich menu name is required"):
