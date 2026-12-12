@@ -1,0 +1,64 @@
+# Local development stack.
+#   cp .env.example .env
+#   docker compose -f docker-compose.dev.yml up --build
+#
+# Code is mounted into the containers, so Django reloads on save.
+# Restart the worker after changing Celery tasks:
+#   docker compose -f docker-compose.dev.yml restart worker
+
+x-app: &app
+  build:
+    context: .
+    dockerfile: Dockerfile
+  image: mdcuconnect-lineoa-backend:dev
+  env_file:
+    - .env
+  environment:
+    DEBUG: "true"
+    DB_HOST: db
+    DB_PORT: "3306"
+    REDIS_HOST: redis://redis:6379
+  volumes:
+    - .:/app
+  depends_on:
+    db:
+      condition: service_healthy
+    redis:
+      condition: service_started
+
+services:
+  web:
+    <<: *app
+    command: ["sh", "-c", "python manage.py migrate --noinput && python manage.py runserver 0.0.0.0:8000"]
+    ports:
+      - "${WEB_HOST_PORT:-8000}:8000"
+
+  worker:
+    <<: *app
+    command: ["celery", "-A", "website", "worker", "-l", "info"]
+
+  db:
+    image: mysql:8.0
+    command: ["--character-set-server=utf8mb4", "--collation-server=utf8mb4_bin"]
+    environment:
+      MYSQL_DATABASE: ${DB_NAME:-mdcuconnect}
+      MYSQL_USER: ${DB_USER:-mdcuconnect}
+      MYSQL_PASSWORD: ${DB_PASSWORD:-mdcuconnect}
+      MYSQL_ROOT_PASSWORD: ${DB_ROOT_PASSWORD:-root}
+    ports:
+      - "${DB_HOST_PORT:-3306}:3306"
+    volumes:
+      - mysql-data:/var/lib/mysql
+    healthcheck:
+      # Use TCP (127.0.0.1): during first start MySQL runs a temporary
+      # socket-only server, which would make "localhost" pass too early
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  redis:
+    image: redis:7-alpine
+
+volumes:
+  mysql-data:

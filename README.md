@@ -1,6 +1,35 @@
 # MDCU Connect LINE OA Backend
 
-## Set up project locally
+## Run locally with Docker (recommended)
+
+Runs Django, Celery worker, MySQL and Redis together. You only need Docker Desktop.
+
+1. Copy the environment template and fill in the LINE values
+```bash
+cp .env.example .env
+```
+
+2. Start everything
+```bash
+docker compose -f docker-compose.dev.yml up --build
+```
+
+3. Open http://localhost:8000/admin/
+
+Notes
+- Code changes reload Django automatically. After changing Celery tasks, restart the worker:
+```bash
+docker compose -f docker-compose.dev.yml restart worker
+```
+- Without `EMAIL_HOST_USER`, emails are printed in the worker logs instead of being sent.
+- If port 8000 or 3306 is already used on your machine, change `WEB_HOST_PORT` / `DB_HOST_PORT` in `.env`.
+- Run Django commands inside the container, e.g. create an admin user:
+```bash
+docker compose -f docker-compose.dev.yml exec web python manage.py createsuperuser
+```
+- Stop: `docker compose -f docker-compose.dev.yml down` (add `-v` to also delete the local database)
+
+## Set up project locally (without Docker)
 
 ### Prerequisite
 - Python
@@ -38,7 +67,7 @@ python3 -m pip install -r requirements_dev.txt
 pre-commit install
 ```
 
-7. Copy environtment template file `.env-t` to `.env` file
+7. Copy environtment template file `.env.example` to `.env` file
 
 ### Set up database
 1. Create a new MySQL database
@@ -185,3 +214,77 @@ from website.tasks import send_verification_email_task
 send_verification_email_task.delay(recipient_email=user.email,subject="test email",content="hello!")
 
 #-------------------------------------------------------------------------------------
+## Deploy to the faculty server
+
+The server runs stacks with Portainer (Podman) behind Traefik, which handles HTTPS for
+`mdcuconnect.docchula.com`. `docker-compose.yml` is the production stack: `web` (gunicorn,
+runs migrations on start), `worker` (Celery) and `redis`. MySQL is the server's database.
+
+The frontend (separate repo) uses the same domain. Traefik sends these paths to this
+backend and everything else to the frontend, so the frontend must not use them:
+
+| Path | Used for |
+|---|---|
+| `/api/` | API for the LIFF frontend |
+| `/webhook/` | LINE webhook |
+| `/admin/` | Django admin |
+| `/static/` | Django admin CSS/JS |
+
+The frontend's Traefik rule should be only ``Host(`mdcuconnect.docchula.com`)``.
+Same domain means no CORS setup is needed.
+
+### 1. Create the database (first time only)
+SSH into the server and run in MySQL:
+```sql
+CREATE DATABASE <DB_NAME> CHARACTER SET utf8mb4 COLLATE utf8mb4_bin;
+CREATE USER '<DB_USER>'@'<ALLOWED_HOST>' IDENTIFIED BY '<DB_PASSWORD>';
+GRANT ALL PRIVILEGES ON <DB_NAME>.* TO '<DB_USER>'@'<ALLOWED_HOST>';
+FLUSH PRIVILEGES;
+```
+`<ALLOWED_HOST>` must not be `localhost`: the app connects from a container, not from the
+server itself. Use the same host pattern as other projects' users
+(`SELECT user, host FROM mysql.user;`).
+
+### 2. Create the stack in Portainer (first time only)
+1. Stacks → Add stack → Repository, point it to this repo and `docker-compose.yml`
+2. Add the environment variables (Portainer saves them as `stack.env`):
+```
+DEBUG=false
+SECRET_KEY=<new random value, see below>
+ALLOWED_HOSTS=mdcuconnect.docchula.com
+CSRF_TRUSTED_ORIGINS=https://mdcuconnect.docchula.com
+
+DB_NAME=
+DB_USER=
+DB_PASSWORD=
+DB_HOST=<same DB host as other stacks on the server>
+DB_PORT=3306
+
+REDIS_HOST=redis://redis:6379
+
+LINE_CHANNEL_ID=
+LINE_CHANNEL_SECRET=
+LINE_CHANNEL_ACCESS_TOKEN=
+LIFF_URL=
+
+EMAIL_HOST=smtp.gmail.com
+EMAIL_PORT=587
+EMAIL_USE_TLS=true
+EMAIL_HOST_USER=
+EMAIL_HOST_PASSWORD=
+
+BASE_URL=https://mdcuconnect.docchula.com
+```
+Generate `SECRET_KEY` (never reuse a key that has been in git):
+```bash
+python -c "from django.core.management.utils import get_random_secret_key; print(get_random_secret_key())"
+```
+3. Deploy, then set the LINE webhook URL to `https://mdcuconnect.docchula.com/webhook/callback/`
+
+### 3. Update to a new version
+Stacks → this stack → Pull and redeploy. Migrations run automatically when `web` starts.
+
+### Check after deploy
+- `https://mdcuconnect.docchula.com/admin/` shows the login page with styles
+- Logs of `mdcuconnect_web` and `mdcuconnect_worker` in Portainer have no errors
+- Create an admin user: Containers → `mdcuconnect_web` → Console → `python manage.py createsuperuser`
