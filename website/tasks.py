@@ -10,9 +10,10 @@ logger = logging.getLogger(__name__)
 def send_verification_email_task(recipient_email, subject, content):
 
     try:
-        from_email = settings.EMAIL_HOST_USER
+        # Sender address, not the SMTP login (with Resend, EMAIL_HOST_USER is "resend")
+        from_email = settings.DEFAULT_FROM_EMAIL
         if not from_email:
-            raise ValueError("EMAIL_HOST_USER is not configured in settings.")
+            raise ValueError("DEFAULT_FROM_EMAIL is not configured in settings.")
 
         logger.info(f"Starting to send verification email to {recipient_email}")
 

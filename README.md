@@ -276,14 +276,20 @@ LINE_CHANNEL_SECRET=
 LINE_CHANNEL_ACCESS_TOKEN=
 LIFF_URL=
 
-EMAIL_HOST=smtp.gmail.com
+EMAIL_HOST=smtp.resend.com
 EMAIL_PORT=587
 EMAIL_USE_TLS=true
-EMAIL_HOST_USER=
-EMAIL_HOST_PASSWORD=
+EMAIL_HOST_USER=resend
+EMAIL_HOST_PASSWORD=<Resend API key>
+DEFAULT_FROM_EMAIL=MDCU Connect <noreply@mdcuconnect.docchula.com>
 
 BASE_URL=https://mdcuconnect.docchula.com
 ```
+Emails are sent through Resend, where `mdcuconnect.docchula.com` is the verified domain.
+`DEFAULT_FROM_EMAIL` must be an address on that domain, otherwise Resend rejects it
+(403 domain mismatch). Create a separate API key for this project with sending access only.
+Sent emails can be checked at https://resend.com/emails.
+
 Generate `SECRET_KEY` (never reuse a key that has been in git):
 ```bash
 python -c "from django.core.management.utils import get_random_secret_key; print(get_random_secret_key())"

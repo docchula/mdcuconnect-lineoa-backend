@@ -257,6 +257,10 @@ EMAIL_BACKEND = (
 EMAIL_HOST = os.getenv("EMAIL_HOST") or "smtp.gmail.com"
 EMAIL_PORT = int(os.getenv("EMAIL_PORT") or 587)
 EMAIL_USE_TLS = env_bool("EMAIL_USE_TLS", True)
+# Must be on the domain verified in Resend (mdcuconnect.docchula.com)
+DEFAULT_FROM_EMAIL = (
+    os.getenv("DEFAULT_FROM_EMAIL") or "MDCU Connect <noreply@mdcuconnect.docchula.com>"
+)
 
 
 # Public URL of this backend, used in links sent to users
