@@ -247,3 +247,8 @@ else:
             },
         }
     }
+
+
+# Public URL of this backend, used in links sent to users
+
+BASE_URL = os.getenv("BASE_URL") or "http://localhost:8000"

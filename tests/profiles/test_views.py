@@ -2,7 +2,7 @@ from datetime import timedelta
 from unittest.mock import patch, MagicMock
 import urllib.error
 
-from django.test import TestCase
+from django.test import TestCase, override_settings
 from django.urls import reverse
 from django.utils import timezone
 from rest_framework import status
@@ -93,9 +93,23 @@ class VerifyProfileViewTestCase(TestCase):
         self.assertIsNone(profile.verification_token_expires_at)
 
 
+@override_settings(BASE_URL="https://connect.example.com/")
 class RegisterProfileViewTestCase(TestCase):
     def setUp(self):
         self.register_url = reverse("register-profile")
+
+    def assert_verification_email_sent(self, mock_send_email, email, token):
+        """
+        Check the email task was queued once, to the given address,
+        with the verification link in the content.
+        """
+        mock_send_email.delay.assert_called_once()
+        kwargs = mock_send_email.delay.call_args.kwargs
+        self.assertEqual(kwargs["recipient_email"], email)
+        self.assertIn(
+            f"https://connect.example.com/api/profile/verify?token={token}",
+            kwargs["content"],
+        )
 
     def test_register_profile_missing_fields(self):
         """
@@ -129,7 +143,7 @@ class RegisterProfileViewTestCase(TestCase):
         payload = {
             "accessToken": "invalid_token",
             "studentId": "6422781234",
-            "email": "test@example.com",
+            "email": "test@docchula.com",
         }
         response = self.client.post(
             self.register_url, payload, content_type="application/json"
@@ -137,11 +151,13 @@ class RegisterProfileViewTestCase(TestCase):
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
         self.assertEqual(response.json(), {"error": "Invalid LINE access token."})
 
+    @patch("profiles.views.send_verification_email_task")
     @patch("urllib.request.urlopen")
-    def test_register_profile_success_new_profile(self, mock_urlopen):
+    def test_register_profile_success_new_profile(self, mock_urlopen, mock_send_email):
         """
         When the access token is valid and fields are complete,
-        a new profile should be created in PENDING_VERIFICATION status.
+        a new profile should be created in PENDING_VERIFICATION status
+        and a verification email should be sent.
         """
         # Mock successful LINE response
         mock_response = MagicMock()
@@ -153,7 +169,7 @@ class RegisterProfileViewTestCase(TestCase):
         payload = {
             "accessToken": "valid_token",
             "studentId": "6422781234",
-            "email": "test@example.com",
+            "email": "test@docchula.com",
         }
         response = self.client.post(
             self.register_url, payload, content_type="application/json"
@@ -167,13 +183,21 @@ class RegisterProfileViewTestCase(TestCase):
         # Check database
         profile = Profile.objects.get(line_user_id="U_test_user_123")
         self.assertEqual(profile.student_id, "6422781234")
-        self.assertEqual(profile.email, "test@example.com")
+        self.assertEqual(profile.email, "test@docchula.com")
         self.assertEqual(profile.status, Profile.Status.PENDING_VERIFICATION)
         self.assertIsNotNone(profile.verification_token)
         self.assertIsNotNone(profile.verification_token_expires_at)
 
+        # Check verification email was sent with the new token
+        self.assert_verification_email_sent(
+            mock_send_email, "test@docchula.com", profile.verification_token
+        )
+
+    @patch("profiles.views.send_verification_email_task")
     @patch("urllib.request.urlopen")
-    def test_register_profile_success_existing_profile(self, mock_urlopen):
+    def test_register_profile_success_existing_profile(
+        self, mock_urlopen, mock_send_email
+    ):
         """
         When the profile already exists, registration should update the details and return 200 OK.
         """
@@ -194,8 +218,8 @@ class RegisterProfileViewTestCase(TestCase):
 
         payload = {
             "accessToken": "valid_token",
-            "studentId": "new_id",
-            "email": "new@example.com",
+            "studentId": "6422785678",
+            "email": "new@docchula.com",
         }
         response = self.client.post(
             self.register_url, payload, content_type="application/json"
@@ -204,7 +228,101 @@ class RegisterProfileViewTestCase(TestCase):
 
         # Check database
         existing_profile.refresh_from_db()
-        self.assertEqual(existing_profile.student_id, "new_id")
-        self.assertEqual(existing_profile.email, "new@example.com")
+        self.assertEqual(existing_profile.student_id, "6422785678")
+        self.assertEqual(existing_profile.email, "new@docchula.com")
         self.assertEqual(existing_profile.status, Profile.Status.PENDING_VERIFICATION)
         self.assertIsNotNone(existing_profile.verification_token)
+
+        # Check verification email was sent to the new address
+        self.assert_verification_email_sent(
+            mock_send_email, "new@docchula.com", existing_profile.verification_token
+        )
+
+    @patch("profiles.views.send_verification_email_task")
+    @patch("urllib.request.urlopen")
+    def test_register_profile_normalizes_email(self, mock_urlopen, mock_send_email):
+        """
+        Email should be stored trimmed and lowercased.
+        """
+        # Mock successful LINE response
+        mock_response = MagicMock()
+        mock_response.read.return_value = b'{"userId": "U_case_user"}'
+        mock_urlopen.return_value.__enter__.return_value = mock_response
+
+        payload = {
+            "accessToken": "valid_token",
+            "studentId": "6422781234",
+            "email": "  Test.User@DocChula.com ",
+        }
+        response = self.client.post(
+            self.register_url, payload, content_type="application/json"
+        )
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+
+        profile = Profile.objects.get(line_user_id="U_case_user")
+        self.assertEqual(profile.email, "test.user@docchula.com")
+
+    @patch("profiles.views.send_verification_email_task")
+    @patch("urllib.request.urlopen")
+    def test_register_profile_invalid_student_id(self, mock_urlopen, mock_send_email):
+        """
+        When studentId is not a 10-digit number, the endpoint should return
+        400 Bad Request without calling LINE API or sending an email.
+        """
+        for student_id in [
+            "642278123",
+            "64227812345",
+            "64227812ab",
+            "６４２２７８１２３４",
+        ]:
+            with self.subTest(student_id=student_id):
+                payload = {
+                    "accessToken": "valid_token",
+                    "studentId": student_id,
+                    "email": "test@docchula.com",
+                }
+                response = self.client.post(
+                    self.register_url, payload, content_type="application/json"
+                )
+                self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+                self.assertEqual(
+                    response.json(),
+                    {"error": "Student ID must be a 10-digit number."},
+                )
+
+        mock_urlopen.assert_not_called()
+        mock_send_email.delay.assert_not_called()
+
+    @patch("profiles.views.send_verification_email_task")
+    @patch("urllib.request.urlopen")
+    def test_register_profile_invalid_email_domain(self, mock_urlopen, mock_send_email):
+        """
+        When email is not a @docchula.com address, the endpoint should return
+        400 Bad Request without calling LINE API or sending an email.
+        """
+        for email in [
+            "test@example.com",
+            "test@student.chula.ac.th",
+            "test@evil.docchula.com",
+            "test@docchula.com.evil",
+            "a@b@docchula.com",
+            "@docchula.com",
+            "docchula.com",
+        ]:
+            with self.subTest(email=email):
+                payload = {
+                    "accessToken": "valid_token",
+                    "studentId": "6422781234",
+                    "email": email,
+                }
+                response = self.client.post(
+                    self.register_url, payload, content_type="application/json"
+                )
+                self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+                self.assertEqual(
+                    response.json(),
+                    {"error": "Email must be a @docchula.com address."},
+                )
+
+        mock_urlopen.assert_not_called()
+        mock_send_email.delay.assert_not_called()
