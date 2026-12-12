@@ -1,15 +1,30 @@
 import json
 import logging
+import re
 import urllib.request
 import uuid
 from urllib.error import HTTPError
 
+from django.conf import settings
 from django.utils import timezone
 from rest_framework import status
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from website.tasks import send_verification_email_task
+
 from .models import Profile
+
+ALLOWED_EMAIL_DOMAIN = "docchula.com"
+
+VERIFICATION_EMAIL_SUBJECT = "[MDCU Connect] ยืนยันอีเมลเพื่อเริ่มใช้งาน"
+VERIFICATION_EMAIL_BODY = (
+    "สวัสดีครับ\n\n"
+    "กรุณากดลิงก์ด้านล่างนี้เพื่อยืนยันอีเมลสำหรับใช้งาน MDCU Connect[OA]\n\n"
+    "{url}\n\n"
+    "ลิงก์นี้สามารถกดได้ภายใน 24 ชั่วโมง\n"
+    "หากคุณไม่ได้ลงทะเบียน สามารถเพิกเฉยต่ออีเมลฉบับนี้ได้\n\n"
+)
 
 
 class VerifyProfileView(APIView):
@@ -65,6 +80,24 @@ class RegisterProfileView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
+        student_id = str(student_id).strip()
+        email = str(email).strip().lower()
+
+        # Validate student ID (10-digit number)
+        if not re.fullmatch(r"[0-9]{10}", student_id):
+            return Response(
+                {"error": "Student ID must be a 10-digit number."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        # Validate email belongs to the organization domain
+        local_part, _, domain = email.rpartition("@")
+        if not local_part or "@" in local_part or domain != ALLOWED_EMAIL_DOMAIN:
+            return Response(
+                {"error": f"Email must be a @{ALLOWED_EMAIL_DOMAIN} address."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
         # Call LINE API to verify accessToken and retrieve profile
         url = "https://api.line.me/v2/profile"
         req = urllib.request.Request(url)
@@ -103,6 +136,17 @@ class RegisterProfileView(APIView):
             hours=24
         )
         profile.save()
+
+        # Send verification email in the background
+        verify_url = (
+            f"{settings.BASE_URL.rstrip('/')}/api/profile/verify"
+            f"?token={profile.verification_token}"
+        )
+        send_verification_email_task.delay(
+            recipient_email=profile.email,
+            subject=VERIFICATION_EMAIL_SUBJECT,
+            content=VERIFICATION_EMAIL_BODY.format(url=verify_url),
+        )
 
         return Response(
             {"message": "Registration successful. Please verify your email."},

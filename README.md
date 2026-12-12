@@ -132,6 +132,9 @@ REDIS_HOST=redis://localhost:6379
 
 LIFF_URL=
 
+# Public URL of this backend, used in the email verification link
+BASE_URL=http://localhost:8000
+
 # ====== Email setting ======
 EMAIL_HOST=smtp.gmail.com
 EMAIL_PORT=587
