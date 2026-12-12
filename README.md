@@ -266,7 +266,7 @@ CSRF_TRUSTED_ORIGINS=https://mdcuconnect.docchula.com
 DB_NAME=mdcuconnect
 DB_USER=mdcuconnect
 DB_PASSWORD=<password from step 1>
-DB_HOST=<same DB host as other stacks on the server>
+DB_HOST=161.200.107.178
 DB_PORT=3306
 
 REDIS_HOST=redis://redis:6379
