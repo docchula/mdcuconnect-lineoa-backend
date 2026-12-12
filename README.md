@@ -218,7 +218,7 @@ send_verification_email_task.delay(recipient_email=user.email,subject="test emai
 
 The server runs stacks with Portainer (Podman) behind Traefik, which handles HTTPS for
 `mdcuconnect.docchula.com`. `docker-compose.yml` is the production stack: `web` (gunicorn,
-runs migrations on start), `worker` (Celery) and `redis`. MySQL is the server's database.
+runs migrations on start), `worker` (Celery) and `redis`. The database is the server's MariaDB.
 
 The frontend (separate repo) uses the same domain. Traefik sends these paths to this
 backend and everything else to the frontend, so the frontend must not use them:
@@ -234,16 +234,25 @@ The frontend's Traefik rule should be only ``Host(`mdcuconnect.docchula.com`)``.
 Same domain means no CORS setup is needed.
 
 ### 1. Create the database (first time only)
-SSH into the server and run in MySQL:
+SSH into the server, open MariaDB (`sudo mariadb`) and run:
 ```sql
-CREATE DATABASE <DB_NAME> CHARACTER SET utf8mb4 COLLATE utf8mb4_bin;
-CREATE USER '<DB_USER>'@'<ALLOWED_HOST>' IDENTIFIED BY '<DB_PASSWORD>';
-GRANT ALL PRIVILEGES ON <DB_NAME>.* TO '<DB_USER>'@'<ALLOWED_HOST>';
-FLUSH PRIVILEGES;
+CREATE DATABASE mdcuconnect CHARACTER SET utf8mb4 COLLATE utf8mb4_bin;
+
+-- Accept request from containers IP only
+CREATE USER 'mdcuconnect'@'10.89.0.0/255.255.0.0' IDENTIFIED BY '<DB_PASSWORD>';
+GRANT ALL PRIVILEGES ON mdcuconnect.* TO 'mdcuconnect'@'10.89.0.0/255.255.0.0';
 ```
-`<ALLOWED_HOST>` must not be `localhost`: the app connects from a container, not from the
-server itself. Use the same host pattern as other projects' users
-(`SELECT user, host FROM mysql.user;`).
+- `10.89.0.0/255.255.0.0` is the containers' network on the server. Do not use
+  `localhost`: the app connects from a container, not from the server itself.
+- `<DB_PASSWORD>` must be very unguessable (as measured by zxcvbn). Create it with a password
+  generator such as Bitwarden or Proton Pass. Avoid `\` and `'` in it, as they break the SQL
+  string. Never commit it; enter it only in Portainer.
+
+Check the result:
+```sql
+SHOW GRANTS FOR 'mdcuconnect'@'10.89.0.0/255.255.0.0';
+```
+It should list ``GRANT ALL PRIVILEGES ON `mdcuconnect`.*``.
 
 ### 2. Create the stack in Portainer (first time only)
 1. Stacks → Add stack → Repository, point it to this repo and `docker-compose.yml`
@@ -254,9 +263,9 @@ SECRET_KEY=<new random value, see below>
 ALLOWED_HOSTS=mdcuconnect.docchula.com
 CSRF_TRUSTED_ORIGINS=https://mdcuconnect.docchula.com
 
-DB_NAME=
-DB_USER=
-DB_PASSWORD=
+DB_NAME=mdcuconnect
+DB_USER=mdcuconnect
+DB_PASSWORD=<password from step 1>
 DB_HOST=<same DB host as other stacks on the server>
 DB_PORT=3306
 
