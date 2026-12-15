@@ -114,6 +114,41 @@ class VerifyProfileViewTestCase(TestCase):
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.assertContains(response, "Profile verified successfully.")
 
+    def test_verify_profile_already_verified_by_other_line_account(self):
+        """
+        When another LINE account has verified the same student ID first,
+        the endpoint should return 409 and keep this profile pending.
+        """
+        # Arrange
+        Profile.objects.create(
+            line_user_id="U_first_account",
+            student_id="6422781234",
+            email="first@docchula.com",
+            status=Profile.Status.VERIFIED,
+        )
+        profile = Profile.objects.create(
+            line_user_id="U_second_account",
+            student_id="6422781234",
+            email="second@docchula.com",
+            verification_token="second_token",
+            verification_token_expires_at=timezone.now() + timedelta(hours=1),
+        )
+
+        # Act
+        response = self.client.get(f"{self.verify_url}?token=second_token")
+
+        # Assert
+        self.assertEqual(response.status_code, status.HTTP_409_CONFLICT)
+        self.assertEqual(
+            response.json(),
+            {
+                "error": "Student ID or email is already registered "
+                "with another LINE account."
+            },
+        )
+        profile.refresh_from_db()
+        self.assertEqual(profile.status, Profile.Status.PENDING_VERIFICATION)
+
 
 LINE_LOGIN_CHANNEL_ID = "1234567890"
 VALID_TOKEN_INFO = {"client_id": LINE_LOGIN_CHANNEL_ID, "expires_in": 2591659}
@@ -423,3 +458,78 @@ class RegisterProfileViewTestCase(TestCase):
 
         mock_urlopen.assert_not_called()
         mock_send_email.delay.assert_not_called()
+
+    @patch("profiles.views.send_verification_email_task")
+    @patch("urllib.request.urlopen")
+    def test_register_profile_already_verified_by_other_line_account(
+        self, mock_urlopen, mock_send_email
+    ):
+        """
+        When the student ID or email is already verified by another LINE account,
+        the endpoint should return 409 without saving or sending an email.
+        """
+        Profile.objects.create(
+            line_user_id="U_first_account",
+            student_id="6422781234",
+            email="first@docchula.com",
+            status=Profile.Status.VERIFIED,
+        )
+
+        for student_id, email in [
+            ("6422781234", "second@docchula.com"),  # same student ID
+            ("6422789999", "first@docchula.com"),  # same email
+        ]:
+            with self.subTest(student_id=student_id, email=email):
+                mock_urlopen.side_effect = [
+                    line_response(VALID_TOKEN_INFO),
+                    line_response({"userId": "U_second_account"}),
+                ]
+                payload = {
+                    "accessToken": "valid_token",
+                    "studentId": student_id,
+                    "email": email,
+                }
+                response = self.client.post(
+                    self.register_url, payload, content_type="application/json"
+                )
+
+                self.assertEqual(response.status_code, status.HTTP_409_CONFLICT)
+                self.assertEqual(
+                    response.json(),
+                    {
+                        "error": "Student ID or email is already registered "
+                        "with another LINE account."
+                    },
+                )
+
+        self.assertFalse(
+            Profile.objects.filter(line_user_id="U_second_account").exists()
+        )
+        mock_send_email.delay.assert_not_called()
+
+    @patch("profiles.views.send_verification_email_task")
+    @patch("urllib.request.urlopen")
+    def test_register_profile_pending_by_other_line_account(
+        self, mock_urlopen, mock_send_email
+    ):
+        """
+        A pending (unverified) registration by another LINE account does not
+        reserve the student ID, so the real owner can still register.
+        """
+        Profile.objects.create(
+            line_user_id="U_other_account",
+            student_id="6422781234",
+            email="test@docchula.com",
+            status=Profile.Status.PENDING_VERIFICATION,
+        )
+        mock_urlopen.side_effect = [
+            line_response(VALID_TOKEN_INFO),
+            line_response({"userId": "U_real_owner"}),
+        ]
+
+        response = self.client.post(
+            self.register_url, self.payload, content_type="application/json"
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        mock_send_email.delay.assert_called_once()
