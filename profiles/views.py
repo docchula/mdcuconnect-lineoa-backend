@@ -4,6 +4,7 @@ import re
 import urllib.request
 import uuid
 from urllib.error import HTTPError
+from urllib.parse import urlencode
 
 from django.conf import settings
 from django.utils import timezone
@@ -95,6 +96,40 @@ class RegisterProfileView(APIView):
         if not local_part or "@" in local_part or domain != ALLOWED_EMAIL_DOMAIN:
             return Response(
                 {"error": f"Email must be a @{ALLOWED_EMAIL_DOMAIN} address."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        # Verify the accessToken was issued for our LIFF app (LINE Login channel).
+        # /v2/profile below accepts tokens from any channel, so check this first.
+        verify_url = "https://api.line.me/oauth2/v2.1/verify?" + urlencode(
+            {"access_token": access_token}
+        )
+        try:
+            with urllib.request.urlopen(verify_url) as response:
+                token_info = json.loads(response.read().decode("utf-8"))
+        except HTTPError as e:
+            logger.error(f"LINE API Error verifying access token: {e}")
+            return Response(
+                {"error": "Invalid LINE access token."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        except Exception as e:
+            logger.exception(f"Unexpected error calling LINE API: {e}")
+            return Response(
+                {"error": "Failed to connect to LINE service."},
+                status=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            )
+
+        if (
+            token_info.get("client_id") != settings.LINE_LOGIN_CHANNEL_ID
+            or token_info.get("expires_in", 0) <= 0
+        ):
+            logger.warning(
+                f"Access token is for channel {token_info.get('client_id')}, "
+                f"expected LINE_LOGIN_CHANNEL_ID={settings.LINE_LOGIN_CHANNEL_ID!r}"
+            )
+            return Response(
+                {"error": "Invalid LINE access token."},
                 status=status.HTTP_400_BAD_REQUEST,
             )
 

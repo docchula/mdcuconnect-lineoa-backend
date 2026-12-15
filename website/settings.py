@@ -244,6 +244,10 @@ CELERY_ENABLE_UTC = True
 
 LIFF_URL = os.getenv("LIFF_URL", "")
 
+# Channel ID of the LINE Login channel that the LIFF app belongs to
+# (not the Messaging API channel). Access tokens from other channels are rejected.
+LINE_LOGIN_CHANNEL_ID = os.getenv("LINE_LOGIN_CHANNEL_ID", "")
+
 # ===============================================================================
 # EMAIL CONFIGURATION (SECURE TLS)
 # ==============================================================================

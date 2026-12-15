@@ -1,5 +1,6 @@
 from datetime import timedelta
 from unittest.mock import patch, MagicMock
+import json
 import urllib.error
 
 from django.test import TestCase, override_settings
@@ -114,10 +115,34 @@ class VerifyProfileViewTestCase(TestCase):
         self.assertContains(response, "Profile verified successfully.")
 
 
-@override_settings(BASE_URL="https://connect.example.com/")
+LINE_LOGIN_CHANNEL_ID = "1234567890"
+VALID_TOKEN_INFO = {"client_id": LINE_LOGIN_CHANNEL_ID, "expires_in": 2591659}
+
+
+def line_response(body):
+    """
+    Mock the context manager returned by urllib.request.urlopen
+    for a LINE API call that responds with the given JSON body.
+    """
+    response = MagicMock()
+    response.read.return_value = json.dumps(body).encode("utf-8")
+    context = MagicMock()
+    context.__enter__.return_value = response
+    return context
+
+
+@override_settings(
+    BASE_URL="https://connect.example.com/",
+    LINE_LOGIN_CHANNEL_ID=LINE_LOGIN_CHANNEL_ID,
+)
 class RegisterProfileViewTestCase(TestCase):
     def setUp(self):
         self.register_url = reverse("register-profile")
+        self.payload = {
+            "accessToken": "valid_token",
+            "studentId": "6422781234",
+            "email": "test@docchula.com",
+        }
 
     def assert_verification_email_sent(self, mock_send_email, email, token):
         """
@@ -174,18 +199,67 @@ class RegisterProfileViewTestCase(TestCase):
 
     @patch("profiles.views.send_verification_email_task")
     @patch("urllib.request.urlopen")
+    def test_register_profile_token_from_other_channel(
+        self, mock_urlopen, mock_send_email
+    ):
+        """
+        When the access token was issued for another LINE channel
+        (or the token has expired), the endpoint should return 400
+        without fetching the profile, saving anything or sending an email.
+        """
+        for token_info in [
+            {"client_id": "9999999999", "expires_in": 2591659},
+            {"client_id": LINE_LOGIN_CHANNEL_ID, "expires_in": 0},
+            {},
+        ]:
+            with self.subTest(token_info=token_info):
+                mock_urlopen.reset_mock()
+                mock_urlopen.side_effect = [line_response(token_info)]
+
+                response = self.client.post(
+                    self.register_url, self.payload, content_type="application/json"
+                )
+
+                self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+                self.assertEqual(
+                    response.json(), {"error": "Invalid LINE access token."}
+                )
+                # Only the verify call was made, not /v2/profile
+                self.assertEqual(mock_urlopen.call_count, 1)
+                self.assertIn("/oauth2/v2.1/verify", mock_urlopen.call_args.args[0])
+
+        self.assertFalse(Profile.objects.exists())
+        mock_send_email.delay.assert_not_called()
+
+    @patch("urllib.request.urlopen")
+    def test_register_profile_line_unreachable(self, mock_urlopen):
+        """
+        When LINE API cannot be reached, the endpoint should return 500.
+        """
+        mock_urlopen.side_effect = urllib.error.URLError("connection refused")
+
+        response = self.client.post(
+            self.register_url, self.payload, content_type="application/json"
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_500_INTERNAL_SERVER_ERROR)
+        self.assertEqual(
+            response.json(), {"error": "Failed to connect to LINE service."}
+        )
+
+    @patch("profiles.views.send_verification_email_task")
+    @patch("urllib.request.urlopen")
     def test_register_profile_success_new_profile(self, mock_urlopen, mock_send_email):
         """
         When the access token is valid and fields are complete,
         a new profile should be created in PENDING_VERIFICATION status
         and a verification email should be sent.
         """
-        # Mock successful LINE response
-        mock_response = MagicMock()
-        mock_response.read.return_value = (
-            b'{"userId": "U_test_user_123", "displayName": "Test User"}'
-        )
-        mock_urlopen.return_value.__enter__.return_value = mock_response
+        # Mock successful LINE responses: token verification, then profile
+        mock_urlopen.side_effect = [
+            line_response(VALID_TOKEN_INFO),
+            line_response({"userId": "U_test_user_123", "displayName": "Test User"}),
+        ]
 
         payload = {
             "accessToken": "valid_token",
@@ -230,12 +304,13 @@ class RegisterProfileViewTestCase(TestCase):
             status=Profile.Status.VERIFIED,
         )
 
-        # Mock successful LINE response
-        mock_response = MagicMock()
-        mock_response.read.return_value = (
-            b'{"userId": "U_existing_user", "displayName": "Existing User"}'
-        )
-        mock_urlopen.return_value.__enter__.return_value = mock_response
+        # Mock successful LINE responses: token verification, then profile
+        mock_urlopen.side_effect = [
+            line_response(VALID_TOKEN_INFO),
+            line_response(
+                {"userId": "U_existing_user", "displayName": "Existing User"}
+            ),
+        ]
 
         payload = {
             "accessToken": "valid_token",
@@ -265,10 +340,11 @@ class RegisterProfileViewTestCase(TestCase):
         """
         Email should be stored trimmed and lowercased.
         """
-        # Mock successful LINE response
-        mock_response = MagicMock()
-        mock_response.read.return_value = b'{"userId": "U_case_user"}'
-        mock_urlopen.return_value.__enter__.return_value = mock_response
+        # Mock successful LINE responses: token verification, then profile
+        mock_urlopen.side_effect = [
+            line_response(VALID_TOKEN_INFO),
+            line_response({"userId": "U_case_user"}),
+        ]
 
         payload = {
             "accessToken": "valid_token",
