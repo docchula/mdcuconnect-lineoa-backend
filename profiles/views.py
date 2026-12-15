@@ -7,6 +7,7 @@ from urllib.error import HTTPError
 from urllib.parse import urlencode
 
 from django.conf import settings
+from django.db.models import Q
 from django.utils import timezone
 from rest_framework import status
 from rest_framework.response import Response
@@ -26,6 +27,24 @@ VERIFICATION_EMAIL_BODY = (
     "ลิงก์นี้สามารถกดได้ภายใน 24 ชั่วโมง\n"
     "หากคุณไม่ได้ลงทะเบียน สามารถเพิกเฉยต่ออีเมลฉบับนี้ได้\n\n"
 )
+
+ALREADY_REGISTERED_ERROR = (
+    "Student ID or email is already registered with another LINE account."
+)
+
+
+def is_registered_by_other_line_account(line_user_id, student_id, email):
+    """
+    Check if the student ID or email is already VERIFIED by another LINE account.
+    Pending registrations do not count, so nobody can block someone else's
+    student ID without access to their email.
+    """
+    return (
+        Profile.objects.filter(status=Profile.Status.VERIFIED)
+        .filter(Q(student_id=student_id) | Q(email=email))
+        .exclude(line_user_id=line_user_id)
+        .exists()
+    )
 
 
 class VerifyProfileView(APIView):
@@ -51,6 +70,16 @@ class VerifyProfileView(APIView):
             return Response(
                 {"error": "Token has expired."},
                 status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        # Another LINE account may have verified the same student ID or email
+        # after this profile registered
+        if is_registered_by_other_line_account(
+            profile.line_user_id, profile.student_id, profile.email
+        ):
+            return Response(
+                {"error": ALREADY_REGISTERED_ERROR},
+                status=status.HTTP_409_CONFLICT,
             )
 
         # Update profile status to VERIFIED and clear verification token
@@ -159,6 +188,14 @@ class RegisterProfileView(APIView):
             return Response(
                 {"error": "Could not retrieve user ID from LINE."},
                 status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        # One student ID / email can be verified by only one LINE account.
+        # Moving to a new LINE account needs an admin to remove the old profile.
+        if is_registered_by_other_line_account(line_user_id, student_id, email):
+            return Response(
+                {"error": ALREADY_REGISTERED_ERROR},
+                status=status.HTTP_409_CONFLICT,
             )
 
         # Create or update profile
