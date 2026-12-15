@@ -39,10 +39,18 @@ class HandleFollowTestCase(TestCase):
 
         return mock_rich_menu_id
 
-    def _create_existed_user(self, line_user_id, student_id):
+    def _create_existed_user(
+        self,
+        line_user_id,
+        student_id,
+        status=Profile.Status.PENDING_VERIFICATION,
+        email=None,
+    ):
         Profile.objects.create(
             line_user_id=line_user_id,
             student_id=student_id,
+            status=status,
+            email=email,
         )
 
     def test_new_user(self):
@@ -103,7 +111,9 @@ class HandleFollowTestCase(TestCase):
         line_user_id = event.source.user_id
         reply_token = event.reply_token
 
-        self._create_existed_user(line_user_id, "6422781234")
+        self._create_existed_user(
+            line_user_id, "6422781234", status=Profile.Status.VERIFIED
+        )
 
         # Act
         handle_follow(event)
@@ -117,6 +127,37 @@ class HandleFollowTestCase(TestCase):
         self.assertEqual(
             Message.GREETING.format(self.line_display_name),
             reply_message_request.messages[0].text,
+        )
+
+    def test_existed_user_waiting_for_email_verification(self):
+        """
+        when a user who registered but has not clicked the verification link
+        adds the LINE OA again, the user should be reminded to check their email
+        """
+        # Arrange
+        event = get_mock_event(FollowEvent)
+
+        line_user_id = event.source.user_id
+        reply_token = event.reply_token
+
+        self._create_existed_user(line_user_id, "6422781234", email="test@docchula.com")
+
+        # Act
+        handle_follow(event)
+
+        # Assert
+        self.mock_line_bot_api.reply_message.assert_called_once()
+
+        reply_message_request = self.mock_line_bot_api.reply_message.call_args.args[0]
+        self.assertEqual(reply_token, reply_message_request.reply_token)
+        self.assertEqual(2, len(reply_message_request.messages))
+        self.assertEqual(
+            Message.GREETING.format(self.line_display_name),
+            reply_message_request.messages[0].text,
+        )
+        self.assertEqual(
+            Message.VERIFY_EMAIL_PENDING.format("test@docchula.com"),
+            reply_message_request.messages[1].text,
         )
 
     def test_existed_user_without_verification(self):

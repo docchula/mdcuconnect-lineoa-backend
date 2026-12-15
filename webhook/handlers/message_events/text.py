@@ -20,6 +20,16 @@ def handle_default_message(event):
         )
         return
 
+    # Registered but has not clicked the link in the verification email yet
+    if profile.status == Profile.Status.PENDING_VERIFICATION:
+        messages = build_text_messages(
+            Message.VERIFY_EMAIL_PENDING.format(profile.email)
+        )
+        line_bot_api.reply_message(
+            ReplyMessageRequest(replyToken=event.reply_token, messages=messages)
+        )
+        return
+
     line_profile = line_bot_api.get_profile(line_user_id)
     messages = build_text_messages(Message.GREETING.format(line_profile.display_name))
     line_bot_api.reply_message(
