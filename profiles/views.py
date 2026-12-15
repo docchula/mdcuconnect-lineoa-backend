@@ -7,6 +7,7 @@ from urllib.error import HTTPError
 from urllib.parse import urlencode
 
 from django.conf import settings
+from django.core.cache import cache
 from django.db.models import Q
 from django.utils import timezone
 from rest_framework import status
@@ -27,6 +28,27 @@ VERIFICATION_EMAIL_BODY = (
     "ลิงก์นี้สามารถกดได้ภายใน 24 ชั่วโมง\n"
     "หากคุณไม่ได้ลงทะเบียน สามารถเพิกเฉยต่ออีเมลฉบับนี้ได้\n\n"
 )
+
+# Each registration sends an email, so limit it per LINE account and per email
+# address to protect the email quota and people's inboxes
+REGISTER_RATE_LIMIT = 5
+REGISTER_RATE_LIMIT_WINDOW = 60 * 60  # seconds
+
+
+def is_rate_limited(key):
+    """
+    Count one attempt for this cache key and return True when the number of
+    attempts within REGISTER_RATE_LIMIT_WINDOW is over REGISTER_RATE_LIMIT.
+    """
+    cache.add(key, 0, timeout=REGISTER_RATE_LIMIT_WINDOW)
+    try:
+        count = cache.incr(key)
+    except ValueError:
+        # The key expired between add() and incr()
+        cache.set(key, 1, timeout=REGISTER_RATE_LIMIT_WINDOW)
+        count = 1
+    return count > REGISTER_RATE_LIMIT
+
 
 ALREADY_REGISTERED_ERROR = (
     "Student ID or email is already registered with another LINE account."
@@ -196,6 +218,16 @@ class RegisterProfileView(APIView):
             return Response(
                 {"error": ALREADY_REGISTERED_ERROR},
                 status=status.HTTP_409_CONFLICT,
+            )
+
+        # Both counters are always increased, so one cannot be bypassed
+        # by switching the other (e.g. many LINE accounts with one email)
+        line_limited = is_rate_limited(f"register:line:{line_user_id}")
+        email_limited = is_rate_limited(f"register:email:{email}")
+        if line_limited or email_limited:
+            return Response(
+                {"error": "Too many registration attempts. Please try again later."},
+                status=status.HTTP_429_TOO_MANY_REQUESTS,
             )
 
         # Create or update profile
