@@ -92,6 +92,27 @@ class VerifyProfileViewTestCase(TestCase):
         self.assertIsNone(profile.verification_token)
         self.assertIsNone(profile.verification_token_expires_at)
 
+    def test_verify_profile_from_browser(self):
+        """
+        When the verification link is opened in a browser (Accept: text/html),
+        the endpoint should render the page instead of failing with 500.
+        """
+        # Arrange
+        Profile.objects.create(
+            line_user_id="U111222333",
+            verification_token="browser_token",
+            verification_token_expires_at=timezone.now() + timedelta(hours=1),
+        )
+
+        # Act
+        response = self.client.get(
+            f"{self.verify_url}?token=browser_token", HTTP_ACCEPT="text/html"
+        )
+
+        # Assert
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertContains(response, "Profile verified successfully.")
+
 
 @override_settings(BASE_URL="https://connect.example.com/")
 class RegisterProfileViewTestCase(TestCase):
