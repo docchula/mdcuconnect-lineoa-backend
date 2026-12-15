@@ -3,12 +3,14 @@ from unittest.mock import patch, MagicMock
 import json
 import urllib.error
 
+from django.core.cache import cache
 from django.test import TestCase, override_settings
 from django.urls import reverse
 from django.utils import timezone
 from rest_framework import status
 
 from profiles.models import Profile
+from profiles.views import REGISTER_RATE_LIMIT
 
 
 class VerifyProfileViewTestCase(TestCase):
@@ -169,9 +171,12 @@ def line_response(body):
 @override_settings(
     BASE_URL="https://connect.example.com/",
     LINE_LOGIN_CHANNEL_ID=LINE_LOGIN_CHANNEL_ID,
+    # Rate limiting uses the cache; use memory so tests do not need Redis
+    CACHES={"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"}},
 )
 class RegisterProfileViewTestCase(TestCase):
     def setUp(self):
+        cache.clear()
         self.register_url = reverse("register-profile")
         self.payload = {
             "accessToken": "valid_token",
@@ -533,3 +538,78 @@ class RegisterProfileViewTestCase(TestCase):
 
         self.assertEqual(response.status_code, status.HTTP_201_CREATED)
         mock_send_email.delay.assert_called_once()
+
+    def register_as(self, mock_urlopen, line_user_id, email):
+        """
+        Call the register endpoint as the given LINE account with the given email.
+        """
+        mock_urlopen.side_effect = [
+            line_response(VALID_TOKEN_INFO),
+            line_response({"userId": line_user_id}),
+        ]
+        payload = {**self.payload, "email": email}
+        return self.client.post(
+            self.register_url, payload, content_type="application/json"
+        )
+
+    @patch("profiles.views.send_verification_email_task")
+    @patch("urllib.request.urlopen")
+    def test_register_profile_rate_limited_per_line_account(
+        self, mock_urlopen, mock_send_email
+    ):
+        """
+        After REGISTER_RATE_LIMIT registrations within an hour, the same LINE account
+        should get 429 and no more emails should be sent.
+        """
+        for i in range(REGISTER_RATE_LIMIT):
+            response = self.register_as(
+                mock_urlopen, "U_spammer", f"user{i}@docchula.com"
+            )
+            self.assertIn(
+                response.status_code, (status.HTTP_200_OK, status.HTTP_201_CREATED)
+            )
+
+        response = self.register_as(mock_urlopen, "U_spammer", "one_more@docchula.com")
+
+        self.assertEqual(response.status_code, status.HTTP_429_TOO_MANY_REQUESTS)
+        self.assertEqual(
+            response.json(),
+            {"error": "Too many registration attempts. Please try again later."},
+        )
+        self.assertEqual(mock_send_email.delay.call_count, REGISTER_RATE_LIMIT)
+
+    @patch("profiles.views.send_verification_email_task")
+    @patch("urllib.request.urlopen")
+    def test_register_profile_rate_limited_per_email(
+        self, mock_urlopen, mock_send_email
+    ):
+        """
+        Different LINE accounts sending to the same email address
+        should also be limited, so one inbox cannot be spammed.
+        """
+        for i in range(REGISTER_RATE_LIMIT):
+            self.register_as(mock_urlopen, f"U_account_{i}", "victim@docchula.com")
+
+        response = self.register_as(
+            mock_urlopen, "U_one_more_account", "victim@docchula.com"
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_429_TOO_MANY_REQUESTS)
+        self.assertEqual(mock_send_email.delay.call_count, REGISTER_RATE_LIMIT)
+
+    @patch("profiles.views.send_verification_email_task")
+    @patch("urllib.request.urlopen")
+    def test_register_profile_rate_limit_does_not_affect_others(
+        self, mock_urlopen, mock_send_email
+    ):
+        """
+        One LINE account hitting the limit should not block other users.
+        """
+        for i in range(REGISTER_RATE_LIMIT + 1):
+            self.register_as(mock_urlopen, "U_spammer", f"user{i}@docchula.com")
+
+        response = self.register_as(
+            mock_urlopen, "U_normal_user", "normal@docchula.com"
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
