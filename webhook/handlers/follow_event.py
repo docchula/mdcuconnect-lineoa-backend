@@ -28,6 +28,8 @@ def handle_follow(event):
     messages = [Message.GREETING.format(line_profile.display_name)]
     if created or profile.student_id is None:
         messages.append(Message.REGISTER_PENDING)
+    elif profile.status == Profile.Status.PENDING_VERIFICATION:
+        messages.append(Message.VERIFY_EMAIL_PENDING.format(profile.email))
 
     messages = build_text_messages(*messages)
     line_bot_api.reply_message(
