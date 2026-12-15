@@ -10,6 +10,7 @@ import os
 
 
 NAME_KEY = "name"
+DEFAULT_KEY = "default"
 
 
 class Command(BaseCommand):
@@ -17,6 +18,14 @@ class Command(BaseCommand):
 
     def add_arguments(self, parser):
         parser.add_argument(f"--{NAME_KEY}", type=str, help="Rich menu name to update")
+        parser.add_argument(
+            f"--{DEFAULT_KEY}",
+            action="store_true",
+            help=(
+                "Also set this rich menu as the default for all users who have no "
+                "rich menu linked to them (overrides the default set in OA Manager)"
+            ),
+        )
 
     def handle(self, *args, **options):
         rich_menu_name = options.get(NAME_KEY)
@@ -67,3 +76,11 @@ class Command(BaseCommand):
         self.stdout.write(
             self.style.SUCCESS(f"Rich menu '{rich_menu_name}' has been created")
         )
+
+        # Deleting the old rich menu above also removes it as the default,
+        # so the default must be set again on every update
+        if options.get(DEFAULT_KEY):
+            line_bot_api.set_default_rich_menu(rich_menu_id)
+            self.stdout.write(
+                self.style.SUCCESS(f"Rich menu '{rich_menu_name}' is now the default")
+            )
